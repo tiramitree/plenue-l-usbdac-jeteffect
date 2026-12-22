@@ -1,0 +1,40 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# In DAC mode the player switches itself off when the cable is pulled. If it is
+# still in DAC mode 25 s later, or leaving takes that long, it has hung: save a
+# note and restart. Runs from RAM.
+keep=/mnt/SD0p8/pljet
+cable=/sys/devices/virtual/detect_pin/cw_ioctl/detect
+leaving=/dev/shm/pljet_leaving
+
+sleep 10
+n=0
+while [ $n -lt 25 ]; do
+	sleep 1
+	v=1
+	read v < $cable
+	if [ -f $leaving ]; then
+		n=$((n + 1))
+	elif ! grep -q '^g_audio ' /proc/modules; then
+		exit 0
+	elif [ "$v" = 0 ]; then
+		n=$((n + 1))
+	else
+		n=0
+	fi
+done
+(
+	if [ -d $keep ] && grep -q ' /mnt/SD0p8 ' /proc/mounts; then
+		{
+			echo "hung, restarting. up $(cut -d ' ' -f 1 /proc/uptime)"
+			cat /proc/asound/card*/pcm*p/sub0/status /proc/modules
+			grep . /sys/module/pl_jetpipe/parameters/*
+			ps
+			dmesg | busybox tail -n 150
+			busybox tail -n 40 /dev/shm/pljet.log
+		} > $keep/hang.txt 2>&1
+		sync
+	fi
+) &
+sleep 5
+echo b > /proc/sysrq-trigger

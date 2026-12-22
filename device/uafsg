@@ -1,0 +1,58 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Stands in for /usr/sbin/uafsg in RAM. USB audio goes to the JetEffect pipe
+# when the player is reading it, otherwise straight to the DAC as before.
+stock=/pljet/uafsg.stock
+keep=/mnt/SD0p8/pljet
+dac=/proc/asound/card0/pcm0p/sub0/status
+drain=/sys/module/pl_jetpipe/parameters/drain
+
+# Trial only: note the state of the sound path a few times while playing.
+watch_dac() {
+	[ -f /pljet/trial ] && sh /pljet/look dac < /dev/null > /dev/null 2>&1 &
+}
+
+save() {
+	if [ -d "$keep" ] && grep -q ' /mnt/SD0p8 ' /proc/mounts; then
+		cp /dev/shm/pljet.log "$keep/dac.txt" 2>/dev/null
+		[ -f /pljet/trial ] && dmesg | busybox tail -n 80 > "$keep/kernel.txt"
+	fi
+}
+
+case "$1" in
+on)
+	echo 0 > $drain
+	sh /pljet/guard < /dev/null > /dev/null 2>&1 &
+	watch_dac
+	if [ "$(cat /sys/module/pl_jetpipe/parameters/reader 2>/dev/null)" != 1 ] || [ ! -c /dev/pcmC1D0p ]; then
+		echo "uafsg: stock path" >> /dev/shm/pljet.log
+		exec "$stock" on
+	fi
+	insmod /lib/modules/udc-core.ko
+	insmod /lib/modules/dwc_usb3.ko
+	insmod /lib/modules/dwc3-tcc.ko
+	if ! insmod /lib/modules/g_audio.ko fn_play=/dev/pcmC1D0p; then
+		echo "uafsg: pipe refused, stock path" >> /dev/shm/pljet.log
+		insmod /lib/modules/g_audio.ko
+	fi
+	;;
+off)
+	: > /dev/shm/pljet_leaving
+	save
+	# The stock USB driver unloads without waiting for its own write, so empty the pipe first.
+	echo 1 > $drain
+	sleep 0.3
+	"$stock" off
+	# The player opens the DAC next, so wait until it has been let go.
+	i=0
+	while [ -f "$dac" ] && ! grep -q closed "$dac" && [ $i -lt 20 ]; do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	save
+	rm -f /dev/shm/pljet_leaving
+	;;
+*)
+	exec "$stock" "$@"
+	;;
+esac
