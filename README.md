@@ -143,8 +143,8 @@ To build them yourself and run the tests, see `tools/setup.sh`, `tools/build.sh`
 
 What has been tested:
 
-- On one PLENUE L: the wheel, the sound, the mute repair, the gear and the way back. The shortened lists and the
-  loudness of the tuned effects are **not confirmed on a player yet**.
+- On one PLENUE L: the wheel, the sound, the mute repair, the gear and the way back, the shortened lists, and the
+  loudness of the tuned effects. Loudness was judged by ear; the dB figures above are simulated.
 - Off-device, the player's own program run by an emulator (`tests/run.sh screens`): every control of the
   equalizer, every row shown, random touches and buttons, and whole evenings from power-on to unplugging with
   music coming in. After each step all 32000 bytes of the settings are compared. Without a cable, 17 screens are
