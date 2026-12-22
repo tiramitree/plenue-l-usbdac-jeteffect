@@ -1,0 +1,2 @@
+# The scripts run on the player: never convert their line ends, not even on Windows.
+* -text
