@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Add two repairs of the player's own program to libpljet.so. make_package.py calls this.
+"""Add two repairs of the player's own program and one of this library to libpljet.so. make_package.py calls this.
 
 mute mark: the player mutes itself when it notices the USB cable and again when it sets up its sound part.
 Only the mute that finds the sound still on leaves a mark (0x109d97c), and only with that mark does
@@ -13,8 +13,14 @@ never given back, so every effect but Normal plays 6 or 12 dB too quietly. The r
 questions "is the cable out?" in the volume code with yes. The function that answers is left alone,
 because charging and storage mode use it too.
 
-Both change the running program in memory only, and only where every instruction reads as expected.
-The code is added here, after the compiled library, and not in src/pljet.c, because it was written and
+pause: the library used to stop the DAC with snd_pcm_drop + snd_pcm_prepare once the phone had sent nothing
+for 1.5 s. The driver of firmware 1.40 leaves its DMA where it was (only hw_params sets it back) while ALSA
+counts from 0. When the music came back, the first 0.2 to 0.5 s were often lost in a row of interruptions.
+Now stream() ends 0.1 s after the buffer has run low, as it does when the phone closes the connection, and
+worker() opens the DAC again at once. src/pljet.c has this change; prebuilt/libpljet.so was compiled before it.
+
+The first two change the running program in memory only, and only where every instruction reads as expected.
+Their code is added here, after the compiled library, and not in src/pljet.c, because it was written and
 tested without a compiler. It runs in pljet_init() right after keep_effect_on_entry():
 
     for each repair:
@@ -25,7 +31,9 @@ tested without a compiler. It runs in pljet_init() right after keep_effect_on_en
 import hashlib
 import struct
 
-COMPILED = "f6429b78c42f54c06dfb14eff4f8ee33"       # the build of src/pljet.c the addresses below belong to
+COMPILED = "f6429b78c42f54c06dfb14eff4f8ee33"       # prebuilt/libpljet.so, the build the addresses below belong to
+PAUSE = {0x1970: (0xE30035DC, 0xE3003064),          # movw r3, #1500 -> #100
+         0x1978: (0x8A00018D, 0x8AFFFFA3)}          # bhi drop and prepare -> bhi the end of stream()
 HOOK, CODE = 0x10A4, 0x2540                         # after keep_effect_on_entry(); the free space after the program
 CALLS = {"mprotect": 0xE70, "syscall": 0xF54, "note": 0x128C}
 TEXT = 24                                           # bytes for each note
@@ -136,4 +144,8 @@ def add_repairs(library):
     out[CODE:CODE + len(new)] = new
     struct.pack_into("<2I", out, 0x34 + 16, CODE + len(new), CODE + len(new))
     struct.pack_into("<I", out, HOOK, branch(HOOK, CODE))
+    for at, (was, new) in PAUSE.items():
+        if struct.unpack_from("<I", out, at)[0] != was:
+            raise SystemExit(f"libpljet.so has something else at {at:#x}")
+        struct.pack_into("<I", out, at, new)
     return bytes(out)

@@ -21,6 +21,11 @@ evening evening 3 cable cable 44100 2
 evening evening 1 later button 48000 2
 evening evening 1 cable cable 96000 6
 evening long 4 2 100
+evening pauses 1
+evening pauses 4
+evening pauses 13 24 80 2500
+evening paused
+evening lumps
 evening restless 1 25
 evening restless 2 25
 evening restless 3 25

@@ -94,8 +94,15 @@ USB DAC 的情况。
 
 **试音效前先把音量调低。** 修好后，出厂音效和平时放歌时一样响，最多比 Normal 响 9 dB。
 
+## 暂停后重新播放的开头
+
+这里最早发布的版本，暂停超过 1.5 秒再播放时，开头 0.2 到 0.5 秒常常没有声音，`pljet/dac.txt` 里的 `xruns`
+会增加。原因是当时停下 DAC 的方式不会让原厂驱动回到缓冲区开头。现在暂停时会关闭 DAC 并马上重新打开。
+播放器上如果是旧的包，重新打包，再复制一次 `cowonegg.sh` 和 `pljet`。
+
 ## 已知限制
 
+- 96 kHz 时，暂停后重新播放的一瞬间仍可能断一下；44.1 和 48 kHz 不会。
 - 精调音效的名字只在 USB DAC 画面上显示，而且要用 `--effects` 生成才有；播放器自己的列表里仍叫 User 1 到 User 6。
 - `src/pljet.c` 里还留着一组旧数值（`my_effects`），从来没有写进播放器：DAC 模式下它要等的那把锁已经不存在，
   所以放弃了写入。现在由 `tools/put_effects.py` 代替。
@@ -113,14 +120,15 @@ USB DAC 的情况。
 | `device/cowonegg.sh` | 播放器开机时会执行这个文件；它先逐项核对，然后只改内存 |
 | `src/pl_jetpipe.c` | 虚拟声卡，接下内核原本直接送给 DAC 的 USB 声音 |
 | `src/pljet.c` | 载入播放器主程序，让这些声音走它平时放歌的处理 |
-| `tools/add_repairs.py` | 打包时把上面两处修复加进编译好的库 |
+| `tools/add_repairs.py` | 打包时把上面两处修复和暂停修复加进编译好的库 |
 | `tools/patch_dac_popup.py` | 用你自己的固件，给原装 USB DAC 画面加上转轮列表和设置入口 |
 | `tools/as2.py`、`tools/swftags.py` | 为它准备的小型 ActionScript 编译器和 SWF 写入工具 |
 | `tools/put_effects.py` | 把精调音效写进设置文件的副本 |
 | `device/uafsg` | 进出 USB DAC 模式时切换通路；缺任何一样就走原装通路 |
 | `device/guard` | 拔线后卡死时重启播放器 |
 
-`prebuilt/` 是由 `src/` 编译的两个成品，修复是之后加进 `libpljet.so` 的。想自己编译和跑测试，看
+`prebuilt/` 是由 `src/` 编译的两个成品，修复是之后加进 `libpljet.so` 的。它编译于暂停修复之前；这处修复
+`src/pljet.c` 里已经有，`tools/add_repairs.py` 打包时也会加上。想自己编译和跑测试，看
 `tools/setup.sh`、`tools/build.sh`、`tests/run.sh`（Ubuntu 22.04 或 WSL）。如果你编译出来的 `libpljet.so`
 不一样，打包时加 `--without-repairs`。
 
@@ -131,7 +139,8 @@ USB DAC 的情况。
 - 在电脑上用模拟器运行播放器自己的程序（`tests/run.sh screens`）：均衡器的每个控件、显示的每一行、随机乱点
   乱按，以及从开机到拔线、一直放着音乐的整晚使用。每一步都比对全部 32000 字节设置。不插线时，17 张画面与
   没改过的播放器逐像素相同。内核驱动、ALSA 库和芯片不在其中。
-- 模拟中有一次例外：96 kHz、音频每 100 毫秒送来一次时，暂停后恢复的瞬间断了一下；48 kHz 没有出现。
+- 暂停修复目前只在这个模拟器里测过，其中的 DAC 缓冲按固件 1.40 的驱动规则运行：44.1 和 48 kHz 下 64 次
+  0.1 到 6 秒的暂停没有断流；修复前的库过不了同一项测试。
 - 启动脚本不用 QEMU 也测了（`tests/test_start.sh`）：正常启用、连续三次没开好就停用、文件损坏或缺失、
   有待升级的固件、恢复模式、单次试用后自动退场。
 - 需要 QEMU 的几项测试是在加入修复和最近一次改启动脚本之前跑的。

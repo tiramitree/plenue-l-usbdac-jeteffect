@@ -13,7 +13,7 @@ sys.path.insert(0, str(REPO / "tools"))
 import add_repairs as R
 from patch_dac_popup import firmware_file
 
-ON_THE_PLAYER = "3e721606c07c312d23946bf6c82630b6"
+ON_THE_PLAYER = "7db272bbb282426f6c3be41fe0700277"
 
 
 def word(app, at):
@@ -38,8 +38,8 @@ library = R.add_repairs(compiled)
 assert hashlib.md5(library).hexdigest() == ON_THE_PLAYER
 changed = [i for i in range(len(compiled)) if library[i] != compiled[i]]
 end = R.CODE + len(R.code())
-assert len(library) == len(compiled) and all(0x44 <= i < 0x4C or R.HOOK <= i < R.HOOK + 4 or R.CODE <= i < end for i in changed)
-print(f"library: {len(changed)} bytes differ from the compiled one, all in the header, the hook and the free space")
+assert len(library) == len(compiled) and all(0x44 <= i < 0x4C or R.HOOK <= i < R.HOOK + 4 or i & ~3 in R.PAUSE or R.CODE <= i < end for i in changed)
+print(f"library: {len(changed)} bytes differ from the compiled one, all in the header, the hook, the pause and the free space")
 try:
     R.add_repairs(compiled[:-1] + b"x")
 except SystemExit:

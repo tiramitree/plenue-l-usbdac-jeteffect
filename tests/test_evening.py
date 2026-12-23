@@ -3,8 +3,9 @@
 
 The files of package/: switched on in the player's own order, 'USB DAC' touched, music coming in over USB, taken by
 the thread of libpljet, through the player's sound code to the DAC, while the screens are used by touch, wheel and
-buttons. What is heard is what leaves the DAC buffer times the DAC volume at that moment. Left out: the kernel
-driver, the scripts, the ALSA library and the chips. Nothing is played aloud.
+buttons. What is heard is what leaves the DAC buffer times the DAC volume at that moment. The DAC buffer and the
+waiting for USB audio follow the kernel's rules, see alsa() and world(). Left out: the kernel driver itself, the
+scripts, the ALSA library and the chips. Nothing is played aloud.
 """
 import array
 import math
@@ -33,8 +34,9 @@ ALSA_CALLS = ("snd_pcm_open snd_pcm_close snd_pcm_hw_params_malloc snd_pcm_sw_pa
               "snd_pcm_sw_params_current snd_pcm_sw_params_set_start_threshold snd_pcm_sw_params snd_pcm_prepare snd_pcm_writei "
               "snd_pcm_recover snd_pcm_hwsync snd_pcm_avail_update snd_pcm_drop").split()
 WAIT = object()
-STEP = 10_000_000           # the sound side is moved on in steps of 10 ms
-BUFFER = 8192               # frames, see DAC_FRAMES in pljet.c
+STEP = 10_000_000           # the sound side is moved on in steps of 10 ms, in the pause tests 5 ms
+TICK = 10_000_000           # a jiffy of the player's kernel
+BUFFER, PERIOD = 8192, 2048     # frames, see DAC_FRAMES and DAC_PERIOD in pljet.c
 # K weighting of BS.1770
 K = ((1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585), (1, -2, 1, -1.99004745483398, 0.99007225036621))
 NAMES = {**dict(enumerate(EFFECTS)), 16: "Normal", 17: "BBE"}
@@ -190,7 +192,8 @@ class Evening:
         # phone and DAC
         self.rate, self.fmt, self.playing, self.usb, self.gen = rate, fmt, False, False, 0
         self.song, self.pos, self.came, self.now = {}, 0, 0.0, m.clock
-        self.queue, self.running, self.xruns, self.dac_rate, self.heard, self.dropped = array.array("i"), False, 0, 0, [], 0
+        self.xruns, self.dac_rate, self.heard, self.opens = 0, 0, [], 0
+        self.stop_dac("closed")
         m.world = self.world
         self.stubs()
         self.log = []
@@ -244,23 +247,23 @@ class Evening:
         m = self.m
         if nr == 54:
             if a[1] & 0xFF == 1:
+                self.seen = self.gen
                 m.mu.mem_write(a[2], struct.pack("<7I", self.gen, self.usb and self.playing, self.rate, self.fmt, 2, 0, 0))
                 return 0
-            return 0 if self.usb and self.playing else WAIT
+            return 0 if self.usb and self.playing and (self.came >= 1 or self.gen != self.seen) else WAIT
         if nr == 3:
             if not (self.usb and self.playing) or self.gen != self.seen:
-                self.seen = self.gen
+                self.seen, self.until = self.gen, None
                 return -32
             size = 8 if self.fmt == 6 else 4
+            if self.came < a[2] // size:    # jp_read() waits for all of it, but not past the second tick
+                self.until = self.until or self.now // TICK * TICK + 2 * TICK
+                if self.now < self.until:
+                    return WAIT
+            self.until = None
             n = min(a[2] // size, int(self.came))
             if not n:
-                if self.waited is None:
-                    self.waited = self.now
-                if self.now - self.waited < 20_000_000:
-                    return WAIT
-                self.waited = None
                 return 0
-            self.waited = None
             self.came -= n
             if self.rate not in self.song:
                 self.song[self.rate] = music(2, self.rate)
@@ -285,35 +288,65 @@ class Evening:
             return 0
         return Machine.syscall(m, nr, a)
 
-    waited, seen, quiet = None, 0, False
+    waited, until, seen, quiet = None, None, 0, False
 
     def alsa(self, name, a):
+        """One call, with the buffer as in Linux 3.4.35 (snd_pcm_lib_write1, snd_pcm_update_hw_ptr0) and the driver
+        of firmware 1.40: only hw_params sets the DMA back to the start of the buffer. After drop, prepare or an
+        interruption it goes on from where it was, while ALSA counts from 0."""
         m = self.m
         if name == "snd_pcm_open" or name.endswith("_malloc"):
             m.mu.mem_write(a[0], struct.pack("<I", 0x1000))
-        if name == "snd_pcm_hw_params_set_rate":
+        elif name == "snd_pcm_hw_params_set_rate":
             self.dac_rate = a[2]
-        if name == "snd_pcm_hw_params_set_buffer_size":
-            assert a[2] == BUFFER
-        if name == "snd_pcm_sw_params_set_start_threshold":
+        elif name in ("snd_pcm_hw_params_set_buffer_size", "snd_pcm_hw_params_set_period_size"):
+            assert a[2] == (BUFFER if "buffer" in name else PERIOD)
+        elif name == "snd_pcm_sw_params_set_start_threshold":
             self.threshold = a[2]
-        if name in ("snd_pcm_prepare", "snd_pcm_drop", "snd_pcm_close"):
-            self.queue, self.running = array.array("i"), False
-        if name == "snd_pcm_avail_update":
-            return BUFFER - len(self.queue) // 2
-        if name == "snd_pcm_writei":
-            if self.broken:
-                self.broken = False
+        elif name == "snd_pcm_hw_params":
+            self.dma, self.opens = 0, self.opens + 1
+        elif name in ("snd_pcm_prepare", "snd_pcm_recover"):
+            self.stop_dac("prepared")
+            self.put = self.got = self.lap = 0
+        elif name in ("snd_pcm_drop", "snd_pcm_close"):
+            self.stop_dac("closed")
+        elif name in ("snd_pcm_hwsync", "snd_pcm_avail_update", "snd_pcm_writei"):
+            assert self.state != "closed"
+            if self.state == "running":
+                self.look_dma()
+            if self.state == "interrupted":
+                self.xruns += name == "snd_pcm_writei"
                 return -32
-            n = min(a[2], BUFFER - len(self.queue) // 2)
+            room = self.got + BUFFER - self.put
+            if name != "snd_pcm_writei":
+                return room if name == "snd_pcm_avail_update" else 0
+            n = min(a[2], room)
             if not n:
                 return WAIT
-            self.queue.frombytes(bytes(m.mu.mem_read(a[1], 8 * n)))
-            self.running |= len(self.queue) // 2 >= self.threshold
+            at = 2 * (self.put % BUFFER)
+            x = array.array("i", bytes(m.mu.mem_read(a[1], 8 * n)))
+            k = len(self.ring) - at
+            self.ring[at:at + len(x)] = x[:k]
+            self.ring[:len(x[k:])] = x[k:]
+            self.put += n
+            if self.state == "prepared" and self.put - self.got >= self.threshold:
+                self.state = "running"
             return n
         return 0
 
-    broken, threshold, part, tape = False, 0, 0.0, None
+    def stop_dac(self, state):
+        self.state, self.ring = state, array.array("i", bytes(8 * BUFFER))
+
+    def look_dma(self):
+        """ALSA reads the place of the DMA and takes a smaller one than before for the next lap."""
+        if self.lap + self.dma < self.got:
+            self.lap += BUFFER
+        self.got = self.lap + self.dma
+        if self.got >= self.put:
+            self.stop_dac("interrupted")
+
+    dma, threshold, part, tape, least = 0, 0, 0.0, None, BUFFER
+    hold = False                # the phone keeps the connection open and sends nothing
     late, burst = 0.0, 10       # the phone's audio arrives in lumps of this many ms
 
     def sound(self):
@@ -321,31 +354,32 @@ class Evening:
         m = self.m
         while self.now + STEP <= m.clock:
             self.now += STEP
-            if self.playing and self.usb:
+            if self.playing and self.usb and not self.hold:
                 self.late += self.rate * STEP / 1e9
                 if self.now % (self.burst * 1_000_000) < STEP:
                     self.came, self.late = self.came + self.late, 0.0
                 self.came = min(self.came, self.rate * 0.35)
             m.turn()
-            if self.running:
-                self.part += self.dac_rate * STEP / 1e9
-                n = int(self.part)
-                self.part -= n
-                x = self.queue[:2 * n]
-                self.queue = self.queue[2 * n:]
-                if len(x) < 2 * n:
-                    self.xruns += 1
-                    self.broken, self.running = True, False
-                left, right = m.i32(0xDA3DB8, 2)
-                full = sum(abs(v) >= 0x7FFF00 for v in x)
-                p = [math.sqrt(sum(v * v for v in x[c::2]) / max(len(x) // 2, 1)) / (1 << 23) for c in (0, 1)]
-                level = [-200.0 if m.call("HAL_Get_Digital_Mute") == 1 or v < 1e-9 else 20 * math.log10(v) + d / 10 for v, d in zip(p, (left, right))]
-                self.heard.append((self.now, *level, full))
-                if self.tape is not None:
-                    k = 10 ** ((left + right) / 400)
-                    self.tape += array.array("d", [v * k for v in x])
-            else:
-                self.heard.append((self.now, -200.0, -200.0, 0))
+            self.part += self.dac_rate * STEP / 1e9
+            n = int(self.part)
+            self.part -= n
+            x = array.array("i")
+            if self.state == "running":
+                self.least = min(self.least, self.put - self.lap - self.dma)
+            while self.state == "running" and len(x) < 2 * n:
+                k = min(n - len(x) // 2, PERIOD - self.dma % PERIOD)
+                x += self.ring[2 * self.dma:2 * (self.dma + k)]
+                self.dma = (self.dma + k) % BUFFER
+                if self.dma % PERIOD == 0:      # its interrupt
+                    self.look_dma()
+            x.extend([0] * (2 * n - len(x)))
+            left, right = m.i32(0xDA3DB8, 2)
+            p = [math.sqrt(sum(v * v for v in x[c::2]) / max(n, 1)) / (1 << 23) for c in (0, 1)]
+            level = [-200.0 if m.call("HAL_Get_Digital_Mute") == 1 or v < 1e-9 else 20 * math.log10(v) + d / 10 for v, d in zip(p, (left, right))]
+            self.heard.append((self.now, *level, sum(abs(v) >= 0x7FFF00 for v in x)))
+            if self.tape is not None:
+                k = 10 ** ((left + right) / 400)
+                self.tape += array.array("d", [v * k for v in x])
 
     # ---- the listener
     def on(self, before=1, looks=3):
@@ -393,11 +427,24 @@ class Evening:
         self.tape = array.array("d")
         self.s.run_ms(seconds * 1000)
         part, tape, self.tape = self.heard[n:], self.tape, None
-        gap = sum(h[1] < -110 or h[2] < -110 for h in part) / 100
+        gap = sum(h[1] < -110 or h[2] < -110 for h in part) * STEP / 1e9
         assert gap <= quiet_ok, (f"{gap} s of silence", self.lost())
         assert self.xruns == x, (self.xruns - x, "interruptions")
         assert not self.touched, self.touched
         return loud(tape) - 10 * math.log10(len(tape)), 100 * sum(h[3] for h in part) / max(len(tape), 1)
+
+    def pause(self, ms):
+        """The phone sends nothing for a while, then plays on. Gives the ms until the last gap is over, and the least
+        that was in the buffer after that."""
+        self.hold = True
+        self.s.run_ms(ms)
+        self.hold = False
+        n = len(self.heard)
+        self.s.run_ms(400)
+        self.least = BUFFER
+        self.s.run_ms(500)
+        gaps = [i for i, h in enumerate(self.heard[n:], 1) if h[1] < -110]
+        return max(gaps, default=0) * STEP // 10**6, self.least * 1000 // self.rate
 
     def to(self, effect):
         """The wheel, turned to this effect. The first click opens the list, then two clicks are one line."""
@@ -614,6 +661,93 @@ def part_long(minutes=8, effect=2, burst=100):
     print(minutes, "min in lumps of", burst, "ms:", f"{gap} s silent, {e.xruns - x} interruptions, {last - first:+.1f} dB, screen", m.call("get_state_lcd"),
           "memory", m.live - size[0], m.brk - size[1], "|", e.notes().splitlines()[-1], flush=True)
     assert not gap and e.xruns == x and abs(last - first) < 0.3 and not e.off and not e.touched
+    e.close()
+
+
+def paused(rate, fmt, burst):
+    global STEP
+    STEP = 5_000_000
+    e = Evening(settings(tuned=True), rate=rate, fmt=fmt)
+    e.on()
+    e.dac()
+    e.burst = burst
+    e.phone()
+    e.s.run_ms(1500)
+    e.volume_to(65)
+    return e
+
+
+def light(e):
+    if e.m.call("get_state_lcd") == 3:
+        e.m.call("SCN_DEV_process_keyaction_TURN_LCD_ON", 0)
+        e.s.run_ms(1500)
+
+
+def part_pauses(seed=1, times=20, least=200, most=6000):
+    """Paused again and again, the wheel turned now and then: the music comes back at once and whole."""
+    r = random.Random(int(seed))
+    e = paused(r.choice((44100, 48000)), r.choice((2, 6)), r.choice((10, 20, 40, 100)))
+    level, late, thin = {}, 0, BUFFER
+    for i in range(int(times)):
+        light(e)
+        if r.random() < 0.4:
+            e.hold = r.random() < 0.5
+            e.to(r.choice((0, 1, 2, 3, 5, 16)))
+            e.hold = False
+            e.s.run_ms(800)
+        ms = r.randrange(int(least), int(most))
+        whole, left = e.pause(ms)
+        assert not e.xruns and whole < 250, (i, ms, e.xruns, "interruptions, whole after", whole, "ms")
+        late, thin = max(late, whole), min(thin, left)
+        effect, v = e.s.words()[EFF], e.music(1)[0]
+        assert abs(v - level.setdefault(effect, v)) < 1.5, (i, effect, v, level)
+    print("seed", seed, e.rate, "Hz in lumps of", e.burst, "ms:", times, "pauses, no interruption, whole after", late, "ms at most, at least",
+          thin, "ms in the buffer | DAC opened", e.opens, "times", flush=True)
+    assert e.opens > 1
+    e.close()
+
+
+def part_paused(seconds=75):
+    """One long pause, then the wheel, the volume and other formats while it is paused, and the cable out."""
+    e = paused(48000, 6, 10)
+    e.to(2)
+    base = e.music(2)[0]
+    print("after", seconds, "s: whole after %d ms" % e.pause(float(seconds) * 1000)[0], flush=True)
+    assert e.s.words()[EFF] == 2 and abs(e.music(2)[0] - base) < 0.3
+    e.hold = True
+    light(e)
+    e.to(1)
+    e.volume_to(60)
+    e.volume_to(65)
+    e.to(2)
+    e.hold = False
+    e.s.run_ms(500)
+    assert abs(e.music(2)[0] - base) < 0.3
+    for rate, fmt in ((44100, 2), (48000, 2), (96000, 6)):
+        e.hold = True
+        e.s.run_ms(2500)
+        e.phone(False)
+        e.s.run_ms(400)
+        e.hold = False
+        e.phone(True, rate, fmt)
+        e.s.run_ms(500)
+        v = e.music(2)[0] - base
+        print("other format while paused:", rate, "Hz %+.1f dB" % v, flush=True)
+        assert abs(v) < 2 and e.s.words()[EFF] == 2
+    assert not e.xruns          # a pause at 96 kHz still has some, see README
+    e.hold = True
+    e.s.run_ms(4000)
+    e.pull()
+    e.close()
+
+
+def part_lumps(burst=300, rate=48000, seconds=30):
+    """Nobody pauses, but the audio comes in big lumps: that is not taken for a pause."""
+    e = paused(int(rate), 6, int(burst))
+    n = e.opens
+    e.music(float(seconds))
+    print("lumps of", burst, "ms: no gap in", seconds, "s, DAC not opened again", flush=True)
+    assert e.opens == n
     e.close()
 
 

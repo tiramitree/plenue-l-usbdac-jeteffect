@@ -393,13 +393,10 @@ static void stream(int fd, const struct pl_jetpipe_info *in)
 			if (queued(dac) > low)
 				continue;
 			quiet += block_ms;
-			if (quiet > 1500) {
-				snd_pcm_drop(dac);
-				snd_pcm_prepare(dac);
-				playing = 0;
-				quiet = 0;
-				continue;
-			}
+			/* Paused: close the DAC, worker() opens it again. After drop and prepare alone its
+			 * DMA would go on from the old place, and the next start be interrupted. */
+			if (quiet > 100)
+				break;
 			st.padded++;
 		}
 		if (!playing) {

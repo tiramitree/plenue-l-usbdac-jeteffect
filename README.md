@@ -107,8 +107,16 @@ Both faults are in the stock program and only show in USB DAC mode. They are rep
 **Turn the volume down before trying effects.** The factory effects are now as loud as in normal playback:
 up to 9 dB louder than Normal.
 
+## The start of the music after a pause
+
+The first version published here often lost the first 0.2 to 0.5 seconds when music went on after a pause of more
+than 1.5 seconds; `xruns` in `pljet/dac.txt` counted up. The library stopped the DAC in a way after which the stock
+driver does not go back to the start of its buffer. It now closes the DAC in a pause and opens it again at once.
+If you have an older package on the player, build it again and copy `cowonegg.sh` and `pljet` once more.
+
 ## Known limits
 
+- At 96 kHz the first moment after a pause can still be interrupted. It does not happen at 44.1 or 48 kHz.
 - The names of the tuned effects show only on the USB DAC screen, and only if the package was built with
   `--effects`. The player's own lists call them User 1-6.
 - `src/pljet.c` still contains an older set (`my_effects`) that never reaches the player: the lock it waits for
@@ -130,7 +138,7 @@ up to 9 dB louder than Normal.
 | `device/cowonegg.sh` | The player runs this file at start. It checks everything, then changes memory only |
 | `src/pl_jetpipe.c` | Virtual sound card: takes the USB audio the kernel would send straight to the DAC |
 | `src/pljet.c` | Loaded into the player's program: sends that audio through its playback processing |
-| `tools/add_repairs.py` | Adds the two repairs above to the compiled library when the package is built |
+| `tools/add_repairs.py` | Adds the two repairs and the pause fix above to the compiled library when the package is built |
 | `tools/patch_dac_popup.py` | Gives the stock USB DAC screen the wheel list and the way into the settings, using your firmware copy |
 | `tools/as2.py`, `tools/swftags.py` | Small ActionScript compiler and SWF writer for it |
 | `tools/put_effects.py` | Puts the tuned effects into a copy of the settings file |
@@ -138,6 +146,7 @@ up to 9 dB louder than Normal.
 | `device/guard` | Restarts the player if it hangs after the cable is pulled |
 
 `prebuilt/` holds the two binaries built from `src/`; the repairs are added to `libpljet.so` afterwards.
+It was compiled before the pause fix, which `src/pljet.c` has and `tools/add_repairs.py` adds as well.
 To build them yourself and run the tests, see `tools/setup.sh`, `tools/build.sh` and `tests/run.sh`
 (Ubuntu 22.04 or WSL). If your compiler makes a different `libpljet.so`, use `--without-repairs`.
 
@@ -150,8 +159,8 @@ What has been tested:
   music coming in. After each step all 32000 bytes of the settings are compared. Without a cable, 17 screens are
   the same, pixel by pixel, as on the untouched player. The kernel driver, the ALSA library and the chips are
   not part of this.
-- In that emulator, one run at 96 kHz with audio arriving in 100 ms lumps had one short dropout when playback
-  resumed after a pause. It did not occur at 48 kHz.
+- The pause fix only in that emulator so far, with a DAC buffer that follows the driver in firmware 1.40:
+  64 pauses of 0.1 to 6 seconds at 44.1 and 48 kHz without an interruption. The library before it fails the same test.
 - The start script, without QEMU (`tests/test_start.sh`): on, off after three bad starts, damaged or missing
   files, a waiting firmware update, recovery, and the one-boot trial.
 - The tests that need QEMU last ran before the repairs and the last change to the start script.
