@@ -17,7 +17,13 @@ pause: the library used to stop the DAC with snd_pcm_drop + snd_pcm_prepare once
 for 1.5 s. The driver of firmware 1.40 leaves its DMA where it was (only hw_params sets it back) while ALSA
 counts from 0. When the music came back, the first 0.2 to 0.5 s were often lost in a row of interruptions.
 Now stream() ends 0.1 s after the buffer has run low, as it does when the phone closes the connection, and
-worker() opens the DAC again at once. src/pljet.c has this change; prebuilt/libpljet.so was compiled before it.
+worker() opens the DAC again at once. In src/pljet.c it would read, in stream():
+
+    if (quiet > 100)        /* instead of: if (quiet > 1500) { drop; prepare; playing = 0; quiet = 0; continue; } */
+            break;
+
+It is two changed instructions here and not a change of src/pljet.c, so that prebuilt/libpljet.so stays the
+build of src/pljet.c that every address in this file belongs to.
 
 The first two change the running program in memory only, and only where every instruction reads as expected.
 Their code is added here, after the compiled library, and not in src/pljet.c, because it was written and

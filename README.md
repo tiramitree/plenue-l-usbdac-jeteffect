@@ -117,6 +117,9 @@ If you have an older package on the player, build it again and copy `cowonegg.sh
 ## Known limits
 
 - At 96 kHz the first moment after a pause can still be interrupted. It does not happen at 44.1 or 48 kHz.
+- A gap in the audio shorter than about 0.2 seconds (the phone stalls, a song is skipped, or play is pressed right
+  after pause) can be followed by one or a few short interruptions. In simulation this happened after about a
+  quarter of such gaps; the library before the pause fix had it more often.
 - The names of the tuned effects show only on the USB DAC screen, and only if the package was built with
   `--effects`. The player's own lists call them User 1-6.
 - `src/pljet.c` still contains an older set (`my_effects`) that never reaches the player: the lock it waits for
@@ -146,7 +149,7 @@ If you have an older package on the player, build it again and copy `cowonegg.sh
 | `device/guard` | Restarts the player if it hangs after the cable is pulled |
 
 `prebuilt/` holds the two binaries built from `src/`; the repairs are added to `libpljet.so` afterwards.
-It was compiled before the pause fix, which `src/pljet.c` has and `tools/add_repairs.py` adds as well.
+The pause fix is added the same way, so `prebuilt/libpljet.so` is still the build of `src/`.
 To build them yourself and run the tests, see `tools/setup.sh`, `tools/build.sh` and `tests/run.sh`
 (Ubuntu 22.04 or WSL). If your compiler makes a different `libpljet.so`, use `--without-repairs`.
 
@@ -160,7 +163,8 @@ What has been tested:
   the same, pixel by pixel, as on the untouched player. The kernel driver, the ALSA library and the chips are
   not part of this.
 - The pause fix only in that emulator so far, with a DAC buffer that follows the driver in firmware 1.40:
-  64 pauses of 0.1 to 6 seconds at 44.1 and 48 kHz without an interruption. The library before it fails the same test.
+  64 pauses of 0.14 to 5.7 seconds, all but one longer than 0.2 seconds, at 44.1 and 48 kHz without an
+  interruption. The library before it fails the same test. Shorter gaps are under Known limits.
 - The start script, without QEMU (`tests/test_start.sh`): on, off after three bad starts, damaged or missing
   files, a waiting firmware update, recovery, and the one-boot trial.
 - The tests that need QEMU last ran before the repairs and the last change to the start script.
