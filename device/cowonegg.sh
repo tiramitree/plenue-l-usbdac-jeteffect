@@ -102,10 +102,11 @@ say "ON"
 sync
 
 # Runs from RAM so the user partition stays free for USB storage mode. In that mode the start
-# can only be noted once the computer has given the partition back, so keep waiting for it.
+# can only be noted once the computer has given the partition back, so keep waiting for it,
+# however long the player stays connected: every 30 s after the first two minutes.
 cat > $ram/watch << 'END'
 i=0
-while [ $i -lt 1000 ]; do
+while :; do
 	sleep 5
 	[ $i -lt 24 ] || sleep 25
 	if [ $i -ge 3 ] && [ "$(cat /sys/module/pl_jetpipe/parameters/reader)" = 1 ] &&

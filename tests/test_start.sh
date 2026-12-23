@@ -68,16 +68,27 @@ boot "one-boot trial, second start" stock
 
 # The part that notes a good start, with time sped up. USB storage mode takes the drive away meanwhile.
 fresh every-boot
-rm $w/bin/sleep; printf '#!%s\n%s 0.01\n' "$(command -v dash)" "$(command -v sleep)" > $w/bin/sleep; chmod 755 $w/bin/sleep
+# The stand-in sleep adds up the time asked for; with $w/later it gives the drive back once that much has passed.
+rm $w/bin/sleep
+cat > $w/bin/sleep << END
+#!$(command -v dash)
+read t < $w/slept; t=\$((t + \${1%.*})); echo \$t > $w/slept
+if [ -f $w/later ]; then read l < $w/later; [ \$t -lt \$l ] || echo "/dev/mmcblk0p8 /mnt/SD0p8 vfat rw 0 0" > $w/mounts; fi
+$(command -v sleep) 0.01
+END
+chmod 755 $w/bin/sleep; echo 0 > $w/slept
 sed -n '/^cat > \$ram\/watch/,/^END$/p' $b/cowonegg.sh | sed '1d;$d' |
 	sed "s|/proc/mounts|$w/mounts|; s|/sys/module/pl_jetpipe/parameters|$w/par|; s|\([ >]\)/mnt/SD0p8/pljet|\1$p|g; s|/pljet/trial|$w/trial|" > $w/watch
 grep -q "$w/par/reader" $w/watch && grep -q "> $p/tries" $w/watch || { echo "watch script not recognised"; exit 1; }
 there() { echo "/dev/mmcblk0p8 /mnt/SD0p8 vfat rw 0 0" > $w/mounts; }
-good() { echo 1 > $p/tries; $sh $w/watch; echo "$1: tries $(cat $p/tries)"; [ "$(cat $p/tries)" = "$2" ] || { echo WRONG; exit 1; }; }
+good() { echo 1 > $p/tries; echo 0 > $w/slept; timeout 120 $sh $w/watch; echo "$1: tries $(cat $p/tries)"; [ "$(cat $p/tries)" = "$2" ] || { echo WRONG; exit 1; }; }
 echo 1 > $w/par/reader; there; good "player running" 0
 : > $w/mounts; echo 1 > $p/tries; $sh $w/watch & sleep 1
 [ "$(cat $p/tries)" = 1 ] || { echo "WRONG, wrote while the computer had the drive"; exit 1; }
 there; wait; echo "storage mode first, drive given back later: tries $(cat $p/tries)"; [ "$(cat $p/tries)" = 0 ] || exit 1
-echo 0 > $w/par/reader; good "player never came up" 1
+: > $w/mounts; echo 32400 > $w/later; good "storage mode for 9 hours, drive given back then" 0; rm $w/later
+# It never gives up, so stop it after a while.
+echo 0 > $w/par/reader; there; echo 1 > $p/tries; timeout 3 $sh $w/watch
+echo "player never came up: tries $(cat $p/tries)"; [ "$(cat $p/tries)" = 1 ] || exit 1
 rm -r $w
 echo "all as expected"
