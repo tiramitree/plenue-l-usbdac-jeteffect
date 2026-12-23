@@ -206,7 +206,8 @@ class Evening:
         for n in ("HAL_Set_System_Poweroff", "set_mixer", "HAL_Set_LCD_Backlight", "setting_SetupFactoryMode", "cw_gapless_snd_drv_clear_and_prepare",
                   "cw_gapless_buf_thread_create", "audio_dec_omx_init", "SCN_LYRICS_init", "HAL_Set_System_WatchDog", "Deinit_CW_Hardware"):
             m.patch_return(n, 0)
-        m.on_ioctl = self.switch
+        self.rails = True             # both TPS65130 supplies of the output stage, as the 1.40 kernel drives them
+        m.on_ioctl = self.powered
         at = m.sym["set_mixer"]
         m.mu.hook_add(UC_HOOK_CODE, lambda mu, *a: self.log.append((m.text(mu.reg_read(UC_ARM_REG_R0)), mu.reg_read(UC_ARM_REG_R1))), None, at, at)
         # With the screen off the player calls SCN_MUSIC_process_KeyAudPlay, which returns at once (test_settings.py keys
@@ -219,6 +220,15 @@ class Evening:
 
     def plug(self, there):
         self.cable.write_text("1\n" if there else "0\n")
+
+    def powered(self, f, req, arg):
+        """cw_ioctl: 0x60 (FPOWEROFF) switches both supplies off; only 0x49 and 0x4f with 1 bring them back."""
+        n = req & 0xFFFF
+        if n == 0x60:
+            self.rails = False
+        elif n in (0x49, 0x4F) and self.m.i32(arg) == 1:
+            self.rails = True
+        return self.switch(f, req, arg)
 
     def switch(self, f, req, arg):
         if 0x3A <= req & 0xFFFF <= 0x62 and req & 0xFFFF != 0x44:
@@ -427,7 +437,7 @@ class Evening:
         self.tape = array.array("d")
         self.s.run_ms(seconds * 1000)
         part, tape, self.tape = self.heard[n:], self.tape, None
-        gap = sum(h[1] < -110 or h[2] < -110 for h in part) * STEP / 1e9
+        gap = sum(h[1] < -110 or h[2] < -110 or not self.rails for h in part) * STEP / 1e9
         assert gap <= quiet_ok, (f"{gap} s of silence", self.lost())
         assert self.xruns == x, (self.xruns - x, "interruptions")
         assert not self.touched, self.touched
@@ -887,6 +897,50 @@ def part_computer():
             assert "start" not in e.notes()
         s.close()
     assert seen[0][:3] == seen[1][:3] and seen[0][0]
+
+
+
+def part_storage():
+    """'MSC' at a computer, cable out, cable in at the phone, 'USB DAC', music: all in one boot.
+    The untouched player switches the output stage off for storage mode and never on again."""
+    seen = []
+    for e in (Evening(settings(tuned=True)), Bare(settings(tuned=True))):
+        s, m = e.s, e.m
+        e.on()
+        e.log.clear()
+        s.tap(420, 730)
+        s.run_ms(3000)
+        storage = [k for k, v in e.log if k.startswith("0x")]
+        e.plug(False)
+        e.look(4)
+        s.pump()
+        s.run_ms(2000)
+        assert m.call("get_state_mode") != 8 and not e.off
+        e.plug(True)
+        e.look(4)
+        s.tick(8)
+        assert m.call("get_state_mode") == 8, e.lost()
+        e.dac()
+        s.run_ms(3000)
+        e.phone()
+        s.run_ms(500)
+        cleared = sorted(set(e.touched))     # leaving storage mode the player deletes its work files, untouched too
+        e.touched.clear()
+        n = len(e.heard)
+        try:
+            heard = "%.1f dB" % e.music(2)[0]
+        except AssertionError as why:
+            heard = "silent: %s" % str(why)[:40]
+        sent = sum(h[1] > -110 and h[2] > -110 for h in e.heard[n:]) * STEP / 1e9      # seconds that reached the DAC
+        assert sent > 1.9 or type(e) is Bare, (sent, e.lost())    # the untouched player plays without our thread
+        seen.append((type(e).__name__, "0x60" in storage, e.rails, heard, cleared))
+        print(*seen[-1], "| storage mode sent", storage, flush=True)
+        if type(e) is Evening:
+            assert "storage power kept" in e.notes(), e.notes()[:300]
+        s.close()
+    (_, cut, rails, heard, cleared), bare = seen
+    assert not cut and rails and "dB" in heard and cleared == bare[4] and set(cleared) <= {"unlink@@GLIBC_2.4"}, seen
+    assert bare[1] and not bare[2] and bare[3].startswith("silent"), seen
 
 
 if __name__ == "__main__":

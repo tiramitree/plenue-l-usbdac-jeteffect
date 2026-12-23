@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Add two repairs of the player's own program and one of this library to libpljet.so. make_package.py calls this.
+"""Add three repairs of the player's own program and one of this library to libpljet.so. make_package.py calls this.
 
 mute mark: the player mutes itself when it notices the USB cable and again when it sets up its sound part.
 Only the mute that finds the sound still on leaves a mark (0x109d97c), and only with that mark does
@@ -13,6 +13,13 @@ never given back, so every effect but Normal plays 6 or 12 dB too quietly. The r
 questions "is the cable out?" in the volume code with yes. The function that answers is left alone,
 because charging and storage mode use it too.
 
+storage power: going into USB storage mode the player calls CW_GAPLESS_SET_HW_MUTE_ALL. Besides muting both outputs
+it sends ioctl 0x60 (CW_IOCTL_SET_FPOWEROFF), and the kernel switches off the amplifiers and both supplies of the
+output stage. Nothing in the player switches those supplies on again, so USB DAC chosen later in the same boot
+stays silent until the player is switched off. The repair leaves out that call in storage_dev_connect_ums and in
+HAL_Set_UMS_Mount_State. In storage mode nothing plays, so the output stage stays as it is while the player sits
+with the cable in; USB DAC unmutes it on entry as before. Shutting down still powers it off.
+
 pause: the library used to stop the DAC with snd_pcm_drop + snd_pcm_prepare once the phone had sent nothing
 for 1.5 s. The driver of firmware 1.40 leaves its DMA where it was (only hw_params sets it back) while ALSA
 counts from 0. When the music came back, the first 0.2 to 0.5 s were often lost in a row of interruptions.
@@ -25,7 +32,7 @@ worker() opens the DAC again at once. In src/pljet.c it would read, in stream():
 It is two changed instructions here and not a change of src/pljet.c, so that prebuilt/libpljet.so stays the
 build of src/pljet.c that every address in this file belongs to.
 
-The first two change the running program in memory only, and only where every instruction reads as expected.
+The three repairs change the running program in memory only, and only where every instruction reads as expected.
 Their code is added here, after the compiled library, and not in src/pljet.c, because it was written and
 tested without a compiler. It runs in pljet_init() right after keep_effect_on_entry():
 
@@ -57,6 +64,8 @@ REPAIRS = (
      "mute mark repaired", "mute mark not repaired"),
     (0x18000, {at: (branch(at, CABLE_OUT), 0xE3A00001) for at in (0x18C60, 0x18C78, 0x18E7C, 0x18E94)},     # -> mov r0, #1
      "headroom step on", "headroom step not on"),
+    (0x22000, {at: (branch(at, 0x4B2E4), 0xE320F000) for at in (0x22288, 0x22C98)},             # bl CW_GAPLESS_SET_HW_MUTE_ALL -> nop
+     "storage power kept", "storage power not kept"),
 )
 
 PROGRAM = """

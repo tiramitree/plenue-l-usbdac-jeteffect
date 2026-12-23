@@ -13,7 +13,7 @@ sys.path.insert(0, str(REPO / "tools"))
 import add_repairs as R
 from patch_dac_popup import firmware_file
 
-ON_THE_PLAYER = "7db272bbb282426f6c3be41fe0700277"
+ON_THE_PLAYER = "c6e2c64ca3cff59e3dc5ca965b3504b5"
 
 
 def word(app, at):

@@ -92,9 +92,9 @@ Three things the untouched player does as well:
   the list stays on the screen afterwards; turn the wheel once more.
 - With the cable in, holding the power button does not switch the player off. Pulling the cable does.
 
-## Two repairs of the player itself
+## Three repairs of the player itself
 
-Both faults are in the stock program and only show in USB DAC mode. They are repaired in memory
+All three faults are in the stock program and show in USB DAC mode. They are repaired in memory
 (`tools/add_repairs.py`), and only where the program reads exactly as expected.
 
 - **No sound at all until the next power-off.** If the player notices the USB cable before its sound part
@@ -103,6 +103,10 @@ Both faults are in the stock program and only show in USB DAC mode. They are rep
 - **Effects too quiet, or clipping.** With the USB cable in, the player skips its own headroom step: effects
   that lift something clip, and when it was switched on with an effect selected, everything but Normal plays
   6 or 12 dB too quietly. `pljet/dac.txt` says `headroom step on`.
+- **No sound in USB DAC mode after USB storage mode.** Going into storage mode, the player switches off the
+  amplifiers and both supplies of its output stage (ioctl 0x60), and nothing switches the supplies on again
+  until it is switched off. USB DAC chosen later in the same boot played into a dead output stage. The repair
+  leaves that switch-off out; shutting down still does it. `pljet/dac.txt` says `storage power kept`.
 
 **Turn the volume down before trying effects.** The factory effects are now as loud as in normal playback:
 up to 9 dB louder than Normal.
@@ -141,7 +145,7 @@ If you have an older package on the player, build it again and copy `cowonegg.sh
 | `device/cowonegg.sh` | The player runs this file at start. It checks everything, then changes memory only |
 | `src/pl_jetpipe.c` | Virtual sound card: takes the USB audio the kernel would send straight to the DAC |
 | `src/pljet.c` | Loaded into the player's program: sends that audio through its playback processing |
-| `tools/add_repairs.py` | Adds the two repairs and the pause fix above to the compiled library when the package is built |
+| `tools/add_repairs.py` | Adds the three repairs and the pause fix above to the compiled library when the package is built |
 | `tools/patch_dac_popup.py` | Gives the stock USB DAC screen the wheel list and the way into the settings, using your firmware copy |
 | `tools/as2.py`, `tools/swftags.py` | Small ActionScript compiler and SWF writer for it |
 | `tools/put_effects.py` | Puts the tuned effects into a copy of the settings file |
@@ -165,6 +169,8 @@ What has been tested:
 - The pause fix only in that emulator so far, with a DAC buffer that follows the driver in firmware 1.40:
   64 pauses of 0.14 to 5.7 seconds, all but one longer than 0.2 seconds, at 44.1 and 48 kHz without an
   interruption. The library before it fails the same test. Shorter gaps are under Known limits.
+- The storage repair only in that emulator so far (`evening storage`), with the supplies switched as the kernel of
+  firmware 1.40 does it, read from its code: the untouched player stays silent, the repaired one plays.
 - The start script, without QEMU (`tests/test_start.sh`): on, off after three bad starts, damaged or missing
   files, a waiting firmware update, recovery, and the one-boot trial.
 - The tests that need QEMU last ran before the repairs and the last change to the start script.

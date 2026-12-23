@@ -31,6 +31,7 @@ evening restless 2 25
 evening restless 3 25
 evening player
 evening computer
+evening storage
 settings inout
 settings eq 0
 settings eq 1
